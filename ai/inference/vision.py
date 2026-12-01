@@ -19,15 +19,6 @@ MODEL_DIR = Path(__file__).resolve().parents[1] / "models"
 MODEL_PATH = MODEL_DIR / "mobilenetv2-12.onnx"
 LABEL_PATH = MODEL_DIR / "imagenet_classes.txt"
 
-ACTION_LABELS = {
-    "PICK_UP_LITTER": {"plastic bag", "water bottle", "packet", "ashcan", "bucket", "carton", "hamper", "garbage truck", "pop bottle", "milk can"},
-    "RECYCLING": {"water bottle", "water jug", "bottlecap", "beer bottle", "wine bottle", "carton", "packet", "pop bottle", "pill bottle", "milk can"},
-    "PARK_CLEANUP": {"park bench", "fountain", "lawn mower", "picket fence", "worm fence", "plastic bag", "ashcan", "chainlink fence"},
-    "BEACH_CLEANUP": {"seashore", "sandbar", "lakeside", "promontory", "cliff", "plastic bag", "water bottle", "ashcan"},
-    "TREE_PLANTING": {"pot", "daisy", "acorn", "buckeye", "corn", "cardoon", "rapeseed", "yellow lady's slipper"},
-    "ENVIRONMENTAL_EVENT": {"park bench", "microphone", "backpack", "umbrella", "sunglass", "scoreboard"},
-}
-
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
@@ -52,13 +43,6 @@ def ensure_model():
 
 def labels():
     return [line.strip() for line in LABEL_PATH.read_text(encoding="utf-8").splitlines() if line.strip()]
-
-
-def matches(declared_action, observed_labels):
-    allowed = ACTION_LABELS.get(declared_action)
-    if not allowed:
-        return False
-    return any(label in allowed for label in observed_labels)
 
 
 def average_hash(image):

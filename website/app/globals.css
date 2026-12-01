@@ -4,11 +4,45 @@
 
 body {
   background:
-    radial-gradient(circle at top left, rgba(31, 107, 69, 0.35), transparent 28%),
-    linear-gradient(180deg, #07110c 0%, #0c1a13 100%);
-  color: #f4fff8;
+    radial-gradient(ellipse at 12% 0%, rgba(74, 168, 112, 0.28), transparent 36%),
+    radial-gradient(ellipse at 90% 10%, rgba(18, 72, 48, 0.45), transparent 32%),
+    linear-gradient(165deg, #08140e 0%, #0d1c14 48%, #07110c 100%);
+  color: #f3fff7;
+  font-family: "Segoe UI", "PingFang TC", "Microsoft JhengHei", sans-serif;
 }
 
 a {
   color: inherit;
+}
+
+input,
+textarea,
+select {
+  width: 100%;
+  border-radius: 14px;
+  border: 1px solid rgba(215, 245, 227, 0.16);
+  background: rgba(5, 14, 10, 0.72);
+  padding: 0.75rem 0.85rem;
+  outline: none;
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+  border-color: rgba(143, 214, 170, 0.7);
+  box-shadow: 0 0 0 3px rgba(31, 107, 69, 0.35);
+}
+
+button {
+  border-radius: 999px;
+  transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+button:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }

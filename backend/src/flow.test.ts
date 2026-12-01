@@ -4,6 +4,8 @@ import { Wallet } from "ethers";
 import { buildServer } from "./server.ts";
 import { DEVELOPMENT_POLICY, type RewardPolicy } from "./rewards/policy.ts";
 
+process.env.MINT_REWARDS = "0";
+
 const user = new Wallet("0x" + "0".repeat(63) + "2");
 const admin = new Wallet("0x" + "0".repeat(63) + "1");
 const video = { contentType: "video/mp4", byteSize: 4096, sha256: "cd".repeat(32) };

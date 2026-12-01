@@ -7,8 +7,9 @@ export type RewardAuthorization = {
   points: number;
   wei: string;
   policyVersion: number;
-  status: "ready_for_attestation";
-  signature: null;
+  status: "ready_for_attestation" | "minted";
+  signature: string | null;
+  txHash: string | null;
 };
 
 type StoredRow = { payload: string };
@@ -52,6 +53,15 @@ export class RewardLedger {
       throw new Error("reward_transaction_failed");
     }
     return { record: stored, created: true };
+  }
+
+  complete(submissionId: string, mint: { signature: string; txHash: string }): RewardAuthorization {
+    const current = this.read(submissionId);
+    if (!current) throw new Error("reward_missing");
+    if (current.txHash) return current;
+    const next: RewardAuthorization = { ...current, status: "minted", signature: mint.signature, txHash: mint.txHash };
+    this.db.prepare("UPDATE reward_authorization SET payload = ? WHERE submission_id = ?").run(JSON.stringify(next), submissionId);
+    return next;
   }
 
   listFor(wallet: string): RewardAuthorization[] {

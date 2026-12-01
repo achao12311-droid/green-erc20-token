@@ -1,6 +1,8 @@
-import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { getAddress } from "ethers";
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
 import rateLimit from "@fastify/rate-limit";
@@ -10,9 +12,37 @@ import { z } from "zod";
 import { verifyVideoFile, videoDirectory, type ModelVerdict } from "./ai/verifyVideo.ts";
 import { NonceStore } from "./auth/nonce.ts";
 import { RewardLedger } from "./rewards/ledger.ts";
+import { mintApprovedReward } from "./rewards/mint.ts";
 import { DEVELOPMENT_POLICY, ACTIONS, pointsFor, rewardWei, type RewardPolicy } from "./rewards/policy.ts";
 import { MemoryStore, type Submission } from "./submissions/memoryStore.ts";
 import { reviewBlockers } from "./submissions/review.ts";
+import { verifyEcoTransfer } from "./giveaways/payment.ts";
+import { GiveawayStore, ecoToWei, monthlyWindow, type Giveaway } from "./giveaways/store.ts";
+import { steamTradeUrl } from "./giveaways/steam.ts";
+
+function loadEnvFile(file: string) {
+  try {
+    const text = readFileSync(file, "utf8");
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eq = trimmed.indexOf("=");
+      if (eq < 1) continue;
+      const key = trimmed.slice(0, eq).trim();
+      let value = trimmed.slice(eq + 1).trim();
+      if ((value.startsWith("\"") && value.endsWith("\"")) || (value.startsWith("'") && value.endsWith("'"))) {
+        value = value.slice(1, -1);
+      }
+      if (process.env[key] === undefined) process.env[key] = value;
+    }
+  } catch {
+    // A missing env file leaves the process environment unchanged.
+  }
+}
+
+const backendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+loadEnvFile(path.join(backendDir, ".env"));
+loadEnvFile(path.join(backendDir, "..", ".env"));
 
 type Session = { address: string; expiresAt: number };
 type Audit = { id: string; actor: string; action: string; target: string; reason: string | null; at: string };
@@ -34,6 +64,8 @@ export async function buildServer(options?: {
   nonces?: NonceStore;
   policy?: RewardPolicy;
   verifier?: (input: { filePath: string; action: string; priors: string[] }) => Promise<ModelVerdict>;
+  giveaways?: GiveawayStore;
+  verifyTicketPayment?: (input: { token: string; treasury: string; from: string; wei: string; txHash: string }) => Promise<boolean>;
 }) {
   const store = options?.store ?? new MemoryStore();
   const nonces = options?.nonces ?? new NonceStore();
@@ -41,6 +73,9 @@ export async function buildServer(options?: {
   const sessions = new Map<string, Session>();
   const audits: Audit[] = [];
   const rewards = new RewardLedger();
+  const giveaways = options?.giveaways ?? new GiveawayStore(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../data/giveaways.json"));
+  const verifyTicketPayment = options?.verifyTicketPayment ?? ((input: { token: string; treasury: string; from: string; wei: string; txHash: string }) =>
+    verifyEcoTransfer({ ...input, rpcUrl: process.env.SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com" }));
   const secret = process.env.SESSION_SECRET || "dev-only-change-me";
   if (process.env.NODE_ENV === "production" && secret === "dev-only-change-me") {
     throw new Error("SESSION_SECRET is required in production");
@@ -325,8 +360,22 @@ export async function buildServer(options?: {
       policyVersion: policy.version,
       status: "ready_for_attestation",
       signature: null,
+      txHash: null,
     });
-    return reply.code(authorized.created ? 201 : 200).send(authorized.record);
+    if (authorized.record.txHash || process.env.MINT_REWARDS !== "1") {
+      return reply.code(authorized.created ? 201 : 200).send(authorized.record);
+    }
+    try {
+      const minted = await mintApprovedReward({
+        to: user.address,
+        submissionId: found.id,
+        wei: reward.wei,
+        action: found.action,
+      });
+      return reply.code(authorized.created ? 201 : 200).send(rewards.complete(found.id, minted));
+    } catch {
+      return reply.code(502).send({ error: "mint_failed", reward: authorized.record });
+    }
   });
 
   app.get("/api/v1/rewards/transaction/:id", async (request, reply) => {
@@ -337,11 +386,129 @@ export async function buildServer(options?: {
     return record;
   });
 
-  app.get("/api/v1/giveaways", async () => ({ configured: false, items: [], note: "No giveaway contract is configured, and CS2 skins are not delivered on-chain." }));
-  app.get("/api/v1/giveaways/:id", async (_request, reply) => reply.code(404).send({ error: "not_configured" }));
-  app.post("/api/v1/giveaways/:id/entries", async (_request, reply) => reply.code(503).send({ error: "not_configured" }));
-  app.get("/api/v1/giveaways/:id/entries", async (_request, reply) => reply.code(404).send({ error: "not_configured" }));
-  app.get("/api/v1/giveaways/:id/results", async (_request, reply) => reply.code(404).send({ error: "not_configured" }));
+  function isAdmin(address: string): boolean {
+    const admins = (process.env.ADMIN_ADDRESSES || "").toLowerCase().split(",").map((item) => item.trim()).filter(Boolean);
+    return admins.includes(address.toLowerCase());
+  }
+
+  function hostOk(request: FastifyRequest): boolean {
+    const raw = request.cookies.eco_host;
+    if (!raw) return false;
+    const unsigned = request.unsignCookie(raw);
+    return Boolean(unsigned.valid && unsigned.value === "host");
+  }
+
+  function adminKeyMatches(given: string): boolean {
+    const expected = process.env.ADMIN_KEY || "";
+    const left = Buffer.from(given);
+    const right = Buffer.from(expected);
+    if (!expected || left.length !== right.length) return false;
+    return timingSafeEqual(left, right);
+  }
+
+  app.post("/api/v1/admin/host", async (request, reply) => {
+    const body = z.object({ key: z.string().max(200) }).parse(request.body);
+    if (!adminKeyMatches(body.key)) return reply.code(403).send({ error: "forbidden" });
+    reply.setCookie("eco_host", "host", { signed: true, httpOnly: true, sameSite: "strict", path: "/" });
+    return { host: true };
+  });
+
+  app.get("/api/v1/admin/host", async (request) => ({ host: hostOk(request) }));
+
+  app.get("/api/v1/giveaways", async (request) => {
+    const viewer = session(request)?.address;
+    return {
+      configured: true,
+      skinDelivery: "off_chain_steam_trade",
+      drawMethod: "server_csprng",
+      items: giveaways.list().map((row) => publishGiveaway(row, viewer)),
+    };
+  });
+
+  app.post("/api/v1/giveaways", async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    if (!hostOk(request)) return reply.code(403).send({ error: "forbidden" });
+    const body = z.object({
+      ticketEco: z.string().trim(),
+      token: z.string().trim().optional(),
+    }).parse(request.body);
+    const ticket = ecoToWei(body.ticketEco);
+    if (!ticket) return reply.code(400).send({ error: "invalid_ticket" });
+    let token: string;
+    try {
+      token = getAddress(body.token || process.env.ECO_TOKEN_ADDRESS || "");
+    } catch {
+      return reply.code(400).send({ error: "invalid_token" });
+    }
+    const month = monthlyWindow();
+    if (giveaways.list().some((row) => row.status === "open" && row.endsAt === month.endsAt)) {
+      return reply.code(409).send({ error: "month_open" });
+    }
+    const created = giveaways.create({
+      skinName: month.label,
+      skinNote: "",
+      ticketWei: ticket.toString(),
+      token,
+      treasury: getAddress(user.address),
+      winnerCount: 2,
+      endsAt: month.endsAt,
+    });
+    return reply.code(201).send(publishGiveaway(created, user.address));
+  });
+
+  app.get("/api/v1/giveaways/:id", async (request, reply) => {
+    const found = giveaways.get((request.params as { id: string }).id);
+    if (!found) return reply.code(404).send({ error: "not_found" });
+    return publishGiveaway(found, session(request)?.address);
+  });
+
+  app.post("/api/v1/giveaways/:id/entries", async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const body = z.object({
+      steamTradeUrl: z.string().trim().min(1).max(300),
+      txHash: z.string().regex(/^0x[a-fA-F0-9]{64}$/),
+    }).parse(request.body);
+    if (!steamTradeUrl(body.steamTradeUrl)) return reply.code(400).send({ error: "invalid_steam_trade_url" });
+    const found = giveaways.get((request.params as { id: string }).id);
+    if (!found) return reply.code(404).send({ error: "not_found" });
+    if (found.status !== "open" || Date.parse(found.endsAt) <= Date.now()) return reply.code(409).send({ error: "closed" });
+    const paid = await verifyTicketPayment({
+      token: found.token,
+      treasury: found.treasury,
+      from: user.address,
+      wei: found.ticketWei,
+      txHash: body.txHash,
+    });
+    if (!paid) return reply.code(402).send({ error: "payment_not_seen" });
+    const saved = giveaways.addEntry(found.id, { wallet: user.address, steamTradeUrl: body.steamTradeUrl, txHash: body.txHash });
+    if (saved === "bad_steam") return reply.code(400).send({ error: "invalid_steam_trade_url" });
+    if (saved === "duplicate") return reply.code(409).send({ error: "already_entered" });
+    if (saved === "closed") return reply.code(409).send({ error: "closed" });
+    if (saved === "missing") return reply.code(404).send({ error: "not_found" });
+    return reply.code(201).send(publishGiveaway(saved, user.address));
+  });
+
+  app.post("/api/v1/giveaways/:id/draw", async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    if (!hostOk(request)) return reply.code(403).send({ error: "forbidden" });
+    const result = giveaways.draw((request.params as { id: string }).id);
+    if (result === "missing") return reply.code(404).send({ error: "not_found" });
+    if (result === "empty") return reply.code(409).send({ error: "no_entries" });
+    if (result === "drawn") return reply.code(409).send({ error: "already_drawn" });
+    return publishGiveaway(result, user.address);
+  });
+
+  app.get("/api/v1/giveaways/:id/entries", async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    if (!hostOk(request)) return reply.code(403).send({ error: "forbidden" });
+    const found = giveaways.get((request.params as { id: string }).id);
+    if (!found) return reply.code(404).send({ error: "not_found" });
+    return { entries: found.entries };
+  });
 
   app.post("/api/v1/admin/reviews/:id", async (request, reply) => {
     const user = requireUser(request, reply);
@@ -370,6 +537,28 @@ export async function buildServer(options?: {
   });
 
   return app;
+}
+
+function publishGiveaway(row: Giveaway, viewer?: string) {
+  const mine = viewer ? row.entries.find((entry) => entry.wallet === viewer.toLowerCase()) : undefined;
+  return {
+    id: row.id,
+    skinName: row.skinName,
+    skinNote: row.skinNote,
+    ticketWei: row.ticketWei,
+    token: row.token,
+    treasury: row.treasury,
+    winnerCount: row.winnerCount,
+    endsAt: row.endsAt,
+    status: row.status,
+    entryCount: row.entries.length,
+    winners: row.winners,
+    drawnAt: row.drawnAt,
+    drawMethod: row.drawMethod,
+    joined: Boolean(mine),
+    myTradeUrl: mine?.steamTradeUrl ?? null,
+    skinDelivery: "off_chain_steam_trade",
+  };
 }
 
 function applyVerdict(store: MemoryStore, found: Submission, verdict: ModelVerdict) {

@@ -3,7 +3,8 @@
 import argparse
 import json
 
-from ai.inference.vision import classify_images, matches, near_duplicate, sample_video
+from ai.inference.activity import score_images
+from ai.inference.vision import near_duplicate, sample_video
 from ai.verification.decision import decide
 
 
@@ -15,10 +16,10 @@ def main():
     args = parser.parse_args()
     try:
         images, frame_hashes = sample_video(args.file)
-        observed = classify_images(images)
+        matched, notes = score_images(args.action, images)
         priors = [item for item in args.priors.split(",") if item]
         similar = near_duplicate(frame_hashes, priors)
-        result = decide(True, False, similar, matches(args.action, observed))
+        result = decide(True, False, similar, matched)
         payload = {
             "decision": result["decision"],
             "reason": result["reason"],
@@ -27,9 +28,9 @@ def main():
             "exactDuplicate": False,
             "nearDuplicate": similar,
             "perceptual": "average_hash",
-            "observedLabels": observed[:12],
+            "observedLabels": notes,
             "frameHashes": frame_hashes,
-            "model": "mobilenetv2-12",
+            "model": "clip-vit-base-patch32",
         }
     except Exception as error:
         payload = {

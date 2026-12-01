@@ -4,6 +4,8 @@ import { Wallet } from "ethers";
 import { buildServer } from "./server.ts";
 import { DEVELOPMENT_POLICY } from "./rewards/policy.ts";
 
+process.env.MINT_REWARDS = "0";
+
 const wallet = new Wallet("0x" + "0".repeat(63) + "1");
 
 test("actions expose points and an unauthenticated claim is rejected", async () => {

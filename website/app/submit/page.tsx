@@ -17,7 +17,7 @@ const rewards = [
 export default function SubmitPage() {
   const account = useAccount();
   const { signMessageAsync } = useSignMessage();
-  const [message, setMessage] = useState("選好行為並上傳影片。模型會自己看畫面，通過就準備 ECO，不需要等人審。");
+  const [message, setMessage] = useState("選好行為並上傳影片。模型會看畫面像不像在做這件事，不是只看到某個物件。通過就準備 ECO，不需要等人審。");
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -74,14 +74,16 @@ export default function SubmitPage() {
       return;
     }
     const eco = Number(BigInt(reward.wei) / 10n ** 16n) / 100;
-    setMessage("通過，已準備 " + eco + " ECO。這筆還要證明人簽名後才會進錢包。");
+    setMessage(reward.txHash
+      ? "通過，已鑄出 " + eco + " ECO。交易 " + reward.txHash
+      : "通過，已準備 " + eco + " ECO。鑄幣沒有送出。");
   }
 
   return (
     <Shell title="用環境行為換 ECO">
       <div className="mb-4 grid gap-2 md:grid-cols-3">
         {rewards.map(([name, amount]) => (
-          <div key={name} className="border border-white/10 p-3">
+          <div key={name} className="rounded-2xl border border-white/10 bg-moss/60 p-4">
             <p>{name}</p>
             <p className="text-sap">{amount}</p>
           </div>

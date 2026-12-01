@@ -26,5 +26,6 @@ function authorization(submissionId: string): RewardAuthorization {
     policyVersion: 1,
     status: "ready_for_attestation",
     signature: null,
+    txHash: null,
   };
 }

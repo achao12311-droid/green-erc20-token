@@ -98,7 +98,7 @@ export default function DashboardPage() {
     <Shell title="儀表板">
       <div className="grid gap-4 md:grid-cols-3">
         {cards.map(([label, value]) => (
-          <div key={label} className="border border-white/10 p-4">
+          <div key={label} className="rounded-3xl border border-white/10 bg-moss/60 p-5">
             <p className="text-sm text-sap/70">{label}</p>
             <p className="mt-2 text-2xl">{value}</p>
           </div>

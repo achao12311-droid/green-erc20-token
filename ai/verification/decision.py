@@ -1,6 +1,7 @@
 """Decision rules for environmental submissions.
 
-A matching model result can approve the submission. The model cannot sign a mint.
+A frame can approve only when it looks like the declared activity. The model
+cannot sign a mint, and it cannot prove the video is real.
 """
 
 

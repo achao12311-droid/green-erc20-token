@@ -2,8 +2,8 @@ import hashlib
 import unittest
 
 from ai.fraud_detection.duplicates import compare_sha256, perceptual_status, sha256_hex
+from ai.inference.activity import supports_action
 from ai.inference.adapters import action_recognition
-from ai.inference.vision import matches
 from ai.verification.decision import decide
 
 
@@ -44,10 +44,11 @@ class DecisionTest(unittest.TestCase):
     def test_action_adapter_does_not_invent_a_label(self):
         self.assertIsNone(action_recognition("BEACH_CLEANUP")["predictedAction"])
 
-    def test_object_labels_must_match_the_declared_action(self):
-        self.assertTrue(matches("RECYCLING", ["water bottle", "tabby"]))
-        self.assertFalse(matches("BEACH_CLEANUP", ["sports car", "tabby"]))
-        self.assertFalse(matches("RECYCLING", []))
+    def test_activity_score_is_not_an_object_name(self):
+        self.assertTrue(supports_action(0.318, 0.287))
+        self.assertFalse(supports_action(0.275, 0.282))
+        self.assertFalse(supports_action(0.287, 0.318))
+        self.assertFalse(supports_action(0.20, 0.10))
 
 
 if __name__ == "__main__":

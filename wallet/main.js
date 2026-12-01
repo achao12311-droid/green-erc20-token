@@ -26,6 +26,7 @@ let unlocked;
 let acceptsSites = false;
 let bridge;
 let pendingApproval;
+let approvalSerial = 0;
 let pendingPrompt;
 
 function fileInUserData(name) {
@@ -95,24 +96,40 @@ function finishApproval(id, allowed) {
   }
 }
 
+function showWallet() {
+  if (!windowRef || windowRef.isDestroyed()) return;
+  if (windowRef.isMinimized()) windowRef.restore();
+  windowRef.show();
+  windowRef.focus();
+}
+
 function askApproval(prompt) {
-  if (pendingApproval) return Promise.reject(new Error("ECO Wallet is already waiting for another approval."));
-  return new Promise((resolve) => {
-    const id = Date.now();
-    pendingApproval = { id, resolve };
-    pendingPrompt = { id, ...prompt };
-    if (windowRef && !windowRef.isDestroyed()) {
-      if (windowRef.isMinimized()) windowRef.restore();
-      windowRef.show();
-      windowRef.focus();
-      try {
-        windowRef.webContents.send("bridge:prompt", pendingPrompt);
-      } catch {
-        // The page reads the pending prompt when it finishes loading.
-      }
-    }
-    setTimeout(() => finishApproval(id, false), 180000);
+  if (
+    pendingApproval &&
+    pendingApproval.prompt.kind === prompt.kind &&
+    pendingApproval.prompt.origin === prompt.origin
+  ) {
+    showWallet();
+    return pendingApproval.promise;
+  }
+  if (pendingApproval) finishApproval(pendingApproval.id, false);
+  let resolvePromise;
+  const promise = new Promise((resolve) => {
+    resolvePromise = resolve;
   });
+  const id = ++approvalSerial;
+  pendingApproval = { id, resolve: resolvePromise, prompt, promise };
+  pendingPrompt = { id, ...prompt };
+  showWallet();
+  if (windowRef && !windowRef.isDestroyed()) {
+    try {
+      windowRef.webContents.send("bridge:prompt", pendingPrompt);
+    } catch {
+      // The page reads the pending prompt when it finishes loading.
+    }
+  }
+  setTimeout(() => finishApproval(id, false), 180000);
+  return promise;
 }
 
 async function assertSepolia(provider) {
