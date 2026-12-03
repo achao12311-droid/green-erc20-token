@@ -5,13 +5,19 @@ const publicPort = Number(process.env.PORT || 10000);
 const apiPort = 4000;
 const webPort = 3001;
 
+let shuttingDown = false;
+
 function start(command, args, cwd, port) {
   const child = spawn(command, args, {
     cwd,
     env: { ...process.env, PORT: String(port) },
     stdio: "inherit",
   });
-  child.on("exit", (code) => process.exit(code ?? 1));
+  child.on("exit", (code) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    process.exit(code ?? 1);
+  });
   return child;
 }
 

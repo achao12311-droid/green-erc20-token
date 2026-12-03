@@ -5,6 +5,7 @@ services:
     dockerfilePath: ./Dockerfile
     plan: free
     region: singapore
+    dockerContext: .
     healthCheckPath: /api/v1/health
     envVars:
       - key: NODE_ENV
