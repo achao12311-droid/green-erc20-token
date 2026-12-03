@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spaceUrl, verifyOnSpace } from "./spaceClient.ts";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -20,6 +21,8 @@ export type ModelVerdict = {
 export const videoDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../data/videos");
 
 export function verifyVideoFile(filePath: string, action: string, priors: string[]): Promise<ModelVerdict> {
+  const remote = spaceUrl();
+  if (remote) return verifyOnSpace(filePath, action, priors, remote);
   return new Promise((resolve, reject) => {
     const child = spawn(
       "python",
