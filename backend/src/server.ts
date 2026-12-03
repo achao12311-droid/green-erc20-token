@@ -80,6 +80,16 @@ export async function buildServer(options?: {
   if (process.env.NODE_ENV === "production" && secret === "dev-only-change-me") {
     throw new Error("SESSION_SECRET is required in production");
   }
+  const publicOrigin = process.env.APP_ORIGIN || process.env.RENDER_EXTERNAL_URL || "";
+  let publicDomain = process.env.APP_DOMAIN || "";
+  if (!publicDomain && publicOrigin) {
+    try {
+      publicDomain = new URL(publicOrigin).host;
+    } catch {
+      publicDomain = "";
+    }
+  }
+  const cookieOptions = { signed: true, httpOnly: true, sameSite: "strict" as const, path: "/", secure: publicOrigin.startsWith("https://") };
 
   const app = Fastify({ logger: false, bodyLimit: MAX_VIDEO_BYTES });
   app.addContentTypeParser(/^video\/(mp4|webm)$/i, { parseAs: "buffer" }, (_request, body, done) => {
@@ -92,7 +102,7 @@ export async function buildServer(options?: {
     return reply.code(500).send({ error: "internal_error" });
   });
   await app.register(cookie, { secret });
-  await app.register(cors, { origin: process.env.APP_ORIGIN || true, credentials: true });
+  await app.register(cors, { origin: publicOrigin || true, credentials: true });
   await app.register(rateLimit, { max: 120, timeWindow: "1 minute" });
 
   function session(request: FastifyRequest): Session | null {
@@ -141,7 +151,7 @@ export async function buildServer(options?: {
   app.post("/api/v1/auth/verify", async (request, reply) => {
     const body = z.object({ message: z.string().min(1), signature: z.string().min(1) }).parse(request.body);
     const message = new SiweMessage(body.message);
-    if (process.env.APP_DOMAIN && message.domain !== process.env.APP_DOMAIN) {
+    if (publicDomain && message.domain !== publicDomain) {
       return reply.code(401).send({ error: "domain_mismatch" });
     }
     if (Number(message.chainId) !== 11155111) {
@@ -157,7 +167,7 @@ export async function buildServer(options?: {
     }
     const id = randomUUID();
     sessions.set(id, { address: message.address.toLowerCase(), expiresAt: Date.now() + 24 * 60 * 60 * 1000 });
-    reply.setCookie("eco_session", id, { signed: true, httpOnly: true, sameSite: "strict", path: "/" });
+    reply.setCookie("eco_session", id, cookieOptions);
     return { address: message.address.toLowerCase() };
   });
 
@@ -409,7 +419,7 @@ export async function buildServer(options?: {
   app.post("/api/v1/admin/host", async (request, reply) => {
     const body = z.object({ key: z.string().max(200) }).parse(request.body);
     if (!adminKeyMatches(body.key)) return reply.code(403).send({ error: "forbidden" });
-    reply.setCookie("eco_host", "host", { signed: true, httpOnly: true, sameSite: "strict", path: "/" });
+    reply.setCookie("eco_host", "host", cookieOptions);
     return { host: true };
   });
 

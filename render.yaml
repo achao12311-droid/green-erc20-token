@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: green-eco-token
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: singapore
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NEXT_PUBLIC_API_URL
+        value: same-origin
+      - key: NEXT_PUBLIC_SEPOLIA_RPC_URL
+        value: https://ethereum-sepolia-rpc.publicnode.com
+      - key: NEXT_PUBLIC_ECO_TOKEN_ADDRESS
+        value: 0x457ce8C8A9687d29bbb64A81590E817553A86Cab
+      - key: NEXT_PUBLIC_ECO_STAKING_ADDRESS
+        value: 0xC7458bD357363e995Fcba142c705CD166b78e006
+      - key: ECO_TOKEN_ADDRESS
+        value: 0x457ce8C8A9687d29bbb64A81590E817553A86Cab
+      - key: SEPOLIA_RPC_URL
+        value: https://ethereum-sepolia-rpc.publicnode.com
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: ADMIN_KEY
+        sync: false
+      - key: MINT_REWARDS
+        value: "0"

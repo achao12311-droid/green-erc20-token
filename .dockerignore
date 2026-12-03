@@ -1,0 +1,12 @@
+node_modules
+website/node_modules
+website/.next
+website/.env.local
+backend/node_modules
+backend/.env
+backend/data
+.git
+ai/models
+dist
+cache
+artifacts

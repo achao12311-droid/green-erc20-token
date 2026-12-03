@@ -1,4 +1,5 @@
-export const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
+const configuredApi = process.env.NEXT_PUBLIC_API_URL;
+export const apiUrl = configuredApi === "same-origin" || configuredApi === "" ? "" : configuredApi || "http://localhost:4000";
 
 export const tokenAddress = process.env.NEXT_PUBLIC_ECO_TOKEN_ADDRESS as `0x${string}` | undefined;
 
