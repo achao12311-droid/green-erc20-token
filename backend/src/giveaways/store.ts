@@ -36,6 +36,21 @@ export function monthlyWindow(now = new Date()): { label: string; endsAt: string
   return { label: `${year}年${month}月抽獎`, endsAt };
 }
 
+export function ensureMonthlyGiveaway(store: GiveawayStore, input: { token: string; treasury: string; ticketWei: string }): Giveaway {
+  const month = monthlyWindow();
+  const existing = store.list().find((row) => row.endsAt === month.endsAt);
+  if (existing) return existing;
+  return store.create({
+    skinName: month.label,
+    skinNote: "",
+    ticketWei: input.ticketWei,
+    token: input.token,
+    treasury: input.treasury,
+    winnerCount: 2,
+    endsAt: month.endsAt,
+  });
+}
+
 export function ecoToWei(text: string): bigint | null {
   if (!/^\d+(\.\d{1,18})?$/.test(text)) return null;
   const [whole, fraction = ""] = text.split(".");

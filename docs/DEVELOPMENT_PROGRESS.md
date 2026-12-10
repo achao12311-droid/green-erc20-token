@@ -1,8 +1,26 @@
 # 開發進度
 
-日期：2026-11-03。這次是安全與整合修正。沒有部署合約，沒有啟用正式鑄幣，也沒有下載模型權重。
+日期：2026-12-10。這次補上持久化介面、影片雜湊核對、管理端讀取影片、重開後不重複簽名，以及 Chainlink VRF 介面。沒有部署到 Sepolia 或主網。
 
-## 這次找到的問題
+## 這次完成
+
+- 提交儲存保持 `MemoryStore` 介面。設定 `DATABASE_URL` 時，API 改走 `PrismaSubmissionStore`。測試仍注入記憶體實作。
+- 獎勵帳本可以寫入 SQLite 檔。同一筆提交完成鑄幣後，重開檔案不會再簽第二次。
+- 上傳影片若帶 `x-sha256`，必須和伺服器算出的雜湊一致。管理員可以讀取已存的影片檔。
+- 管理員核准且 `MINT_REWARDS=1` 時，後端用環境變數裡的證明人私鑰呼叫 `mintWithAttestation`。私鑰不寫進程式。
+- `ChainlinkVrfAdapter` 實作 `IRandomnessSource`。現有部署與測試預設仍是會失敗的 `UnconfiguredRandomness`。
+- GitHub Actions 會跑 Hardhat、後端測試、Python 測試和 solhint。
+
+## 尚未完成
+
+- 這台機器沒有 PostgreSQL，也還沒安裝 `@prisma/client`，所以沒有執行 Prisma 遷移。沒有 `DATABASE_URL` 時，提交仍在記憶體。
+- 管理員核准後的鏈上鑄幣只在 `MINT_REWARDS=1`、而且 RPC 是 Sepolia 時會送出。沒有對本機 Hardhat 節點做這條測試，因為鑄幣函式拒絕 chain id 不是 11155111 的網路，也不該拿測試去打公開的 Sepolia。
+- 公開 Render 的 `MINT_REWARDS` 仍是 0。
+- CI 還沒有 eslint 和 Slither。這兩個工具原先都不在專案裡，直接加進去會讓現有檢查失敗。
+- Chainlink 訂閱和 LINK 還沒有建立。適配器只在本機測試，沒有部署。
+- 公開網站啟動時會自動建立本月抽獎，票款轉給代幣擁有者。免費主機睡著後，已買的票不會留下，抽獎會重新出現。
+
+## 先前已經修過
 
 - 部署者會自動成為證明人。所有權移交後，舊擁有者仍能簽名鑄幣。
 - 抽獎回呼只檢查目前設定的隨機來源。換來源之後，舊請求可能被新來源回答，或原本的來源被拒絕。

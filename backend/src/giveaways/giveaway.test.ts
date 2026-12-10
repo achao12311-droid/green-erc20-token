@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { Wallet } from "ethers";
 import { buildServer } from "../server.ts";
-import { GiveawayStore } from "./store.ts";
+import { GiveawayStore, ensureMonthlyGiveaway, monthlyWindow } from "./store.ts";
 
 const admin = new Wallet("0x" + "0".repeat(63) + "1");
 const player = new Wallet("0x" + "0".repeat(63) + "2");
@@ -87,6 +87,17 @@ test("a paid entry keeps the Steam trade URL for the organizer only", async () =
   assert.equal(visible.json().entries[0].steamTradeUrl.includes("token=secret1"), true);
   assert.equal(seen.length, 2);
   await app.close();
+});
+
+test("this month's lottery is opened once", () => {
+  const store = new GiveawayStore();
+  const month = monthlyWindow();
+  const first = ensureMonthlyGiveaway(store, { token, treasury: admin.address, ticketWei: "1000000000000000000" });
+  const second = ensureMonthlyGiveaway(store, { token, treasury: admin.address, ticketWei: "1000000000000000000" });
+  assert.equal(first.id, second.id);
+  assert.equal(first.winnerCount, 2);
+  assert.equal(first.endsAt, month.endsAt);
+  assert.equal(store.list().length, 1);
 });
 
 test("drawing picks two different wallets", () => {

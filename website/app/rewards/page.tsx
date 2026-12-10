@@ -51,7 +51,7 @@ export default function RewardsPage() {
   async function load() {
     const response = await fetch(apiUrl + "/api/v1/giveaways", { credentials: "include" });
     if (!response.ok) {
-      setMessage("抽獎清單沒有讀到。請確認後端已在 4000 埠啟動。");
+      setMessage("抽獎清單沒有讀到。免費主機剛醒來時要等一下，然後重新整理。");
       return;
     }
     const body = await response.json();

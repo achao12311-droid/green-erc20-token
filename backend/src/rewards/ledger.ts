@@ -1,3 +1,5 @@
+import { mkdirSync } from "node:fs";
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 export type RewardAuthorization = {
@@ -17,11 +19,13 @@ type StoredRow = { payload: string };
 /// One submission can produce one attestation request.
 /// The insert runs inside a SQLite transaction. This is not the PostgreSQL database.
 export class RewardLedger {
-  private readonly db = new DatabaseSync(":memory:");
+  private readonly db: DatabaseSync;
 
-  constructor() {
+  constructor(file = ":memory:") {
+    if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
+    this.db = new DatabaseSync(file);
     this.db.exec(`
-      CREATE TABLE reward_authorization (
+      CREATE TABLE IF NOT EXISTS reward_authorization (
         submission_id TEXT PRIMARY KEY,
         payload TEXT NOT NULL
       )

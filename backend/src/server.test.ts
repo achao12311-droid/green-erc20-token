@@ -83,6 +83,38 @@ test("an approved submission prepares the scheduled ECO amount", async () => {
   await app.close();
 });
 
+test("uploaded video bytes must match the declared hash and can be read by an admin", async () => {
+  process.env.ADMIN_ADDRESSES = wallet.address.toLowerCase();
+  const app = await buildServer();
+  const cookie = await signIn(app);
+  const created = await app.inject({
+    method: "POST",
+    url: "/api/v1/submissions",
+    headers: { cookie, "idempotency-key": "video-hash-1" },
+    payload: { action: "PARK_CLEANUP", description: "picked up bags" },
+  });
+  const id = created.json().id as string;
+  const mismatched = await app.inject({
+    method: "POST",
+    url: "/api/v1/submissions/" + id + "/video-upload",
+    headers: { cookie, "content-type": "video/mp4", "x-sha256": "ab".repeat(32) },
+    payload: Buffer.from("video-bytes"),
+  });
+  assert.equal(mismatched.statusCode, 400, mismatched.body);
+  assert.equal(mismatched.json().error, "hash_mismatch");
+  const uploaded = await app.inject({
+    method: "POST",
+    url: "/api/v1/submissions/" + id + "/video-upload",
+    headers: { cookie, "content-type": "video/mp4" },
+    payload: Buffer.from("video-bytes"),
+  });
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+  const video = await app.inject({ method: "GET", url: "/api/v1/admin/submissions/" + id + "/video", headers: { cookie } });
+  assert.equal(video.statusCode, 200, video.body);
+  assert.equal(video.body, "video-bytes");
+  await app.close();
+});
+
 async function signIn(app: Awaited<ReturnType<typeof buildServer>>): Promise<string> {
   const nonce = await app.inject({ method: "POST", url: "/api/v1/auth/nonce", payload: { address: wallet.address } });
   assert.equal(nonce.statusCode, 200, nonce.body);

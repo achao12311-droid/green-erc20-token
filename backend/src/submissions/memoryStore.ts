@@ -84,4 +84,25 @@ export class MemoryStore {
     if (!digest) return false;
     return this.list().some((other) => other.id !== submission.id && other.video?.sha256 === digest);
   }
+
+  save(submission: Submission): Submission {
+    this.submissions.set(submission.id, submission);
+    return submission;
+  }
+
+  rememberVideo(id: string, filePath: string): void {
+    this.videoFiles.set(id, filePath);
+  }
+
+  videoPath(id: string): string | undefined {
+    return this.videoFiles.get(id);
+  }
+
+  rememberFrames(id: string, hashes: string[]): void {
+    this.frameHashes.set(id, hashes);
+  }
+
+  priorFrameHashes(exceptId: string): string[] {
+    return [...this.frameHashes.entries()].filter(([id]) => id !== exceptId).flatMap(([, hashes]) => hashes);
+  }
 }

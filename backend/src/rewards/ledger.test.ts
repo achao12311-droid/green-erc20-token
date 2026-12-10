@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { RewardLedger, type RewardAuthorization } from "./ledger.ts";
 
@@ -14,6 +17,19 @@ test("a submission can be authorized once", () => {
   assert.equal(duplicate.record.wei, first.wei);
   assert.equal(duplicate.record.signature, null);
   assert.equal(ledger.listFor(first.wallet).length, 1);
+});
+
+test("a completed mint is still the only signature after the ledger reopens", () => {
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "eco-ledger-")), "rewards.sqlite");
+  const first = new RewardLedger(file);
+  const created = first.authorize(authorization("keep"));
+  first.complete(created.record.submissionId, { signature: "0xsig", txHash: "0xtx" });
+  const reopened = new RewardLedger(file);
+  const again = reopened.authorize({ ...authorization("keep"), id: "other", wei: "9" });
+  assert.equal(again.created, false);
+  assert.equal(again.record.signature, "0xsig");
+  assert.equal(again.record.txHash, "0xtx");
+  assert.equal(again.record.wei, "30");
 });
 
 function authorization(submissionId: string): RewardAuthorization {

@@ -1,8 +1,8 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { getAddress } from "ethers";
+import { Contract, JsonRpcProvider, getAddress } from "ethers";
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
 import rateLimit from "@fastify/rate-limit";
@@ -17,7 +17,7 @@ import { DEVELOPMENT_POLICY, ACTIONS, pointsFor, rewardWei, type RewardPolicy } 
 import { MemoryStore, type Submission } from "./submissions/memoryStore.ts";
 import { reviewBlockers } from "./submissions/review.ts";
 import { verifyEcoTransfer } from "./giveaways/payment.ts";
-import { GiveawayStore, ecoToWei, monthlyWindow, type Giveaway } from "./giveaways/store.ts";
+import { GiveawayStore, ecoToWei, ensureMonthlyGiveaway, monthlyWindow, type Giveaway } from "./giveaways/store.ts";
 import { steamTradeUrl } from "./giveaways/steam.ts";
 
 function loadEnvFile(file: string) {
@@ -63,6 +63,7 @@ export async function buildServer(options?: {
   store?: MemoryStore;
   nonces?: NonceStore;
   policy?: RewardPolicy;
+  rewards?: RewardLedger;
   verifier?: (input: { filePath: string; action: string; priors: string[] }) => Promise<ModelVerdict>;
   giveaways?: GiveawayStore;
   verifyTicketPayment?: (input: { token: string; treasury: string; from: string; wei: string; txHash: string }) => Promise<boolean>;
@@ -72,7 +73,7 @@ export async function buildServer(options?: {
   const policy = options?.policy ?? DEVELOPMENT_POLICY;
   const sessions = new Map<string, Session>();
   const audits: Audit[] = [];
-  const rewards = new RewardLedger();
+  const rewards = options?.rewards ?? new RewardLedger();
   const giveaways = options?.giveaways ?? new GiveawayStore(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../data/giveaways.json"));
   const verifyTicketPayment = options?.verifyTicketPayment ?? ((input: { token: string; treasury: string; from: string; wei: string; txHash: string }) =>
     verifyEcoTransfer({ ...input, rpcUrl: process.env.SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com" }));
@@ -194,7 +195,7 @@ export async function buildServer(options?: {
       return reply.code(400).send({ error: "idempotency_key_required" });
     }
     const body = submissionBody.parse(request.body);
-    const created = store.create({ ...body, wallet: user.address, idempotencyKey: key });
+    const created = await store.create({ ...body, wallet: user.address, idempotencyKey: key });
     return reply.code(201).send(created);
   });
 
@@ -208,7 +209,7 @@ export async function buildServer(options?: {
     const user = requireUser(request, reply);
     if (!user) return;
     const { id } = request.params as { id: string };
-    const found = owned(store, id, user.address);
+    const found = await owned(store, id, user.address);
     if (!found) return reply.code(404).send({ error: "not_found" });
     return found;
   });
@@ -216,25 +217,35 @@ export async function buildServer(options?: {
   app.post("/api/v1/submissions/:id/video-upload", async (request, reply) => {
     const user = requireUser(request, reply);
     if (!user) return;
-    const found = owned(store, (request.params as { id: string }).id, user.address);
+    const found = await owned(store, (request.params as { id: string }).id, user.address);
     if (!found) return reply.code(404).send({ error: "not_found" });
     const contentType = String(request.headers["content-type"] || "");
     if (contentType.startsWith("video/")) {
       const bytes = request.body as Buffer;
-      if (!Buffer.isBuffer(bytes) || bytes.length === 0) return reply.code(400).send({ error: "empty_video" });
+      if (!Buffer.isBuffer(bytes) || bytes.length === 0 || bytes.length > MAX_VIDEO_BYTES) {
+        return reply.code(400).send({ error: "empty_video" });
+      }
+      const baseType = contentType.split(";")[0].trim().toLowerCase();
+      if (baseType !== "video/mp4" && baseType !== "video/webm") return reply.code(400).send({ error: "unsupported_video" });
       const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const declared = request.headers["x-sha256"];
+      if (typeof declared === "string" && declared.length > 0 && declared.toLowerCase() !== sha256) {
+        return reply.code(400).send({ error: "hash_mismatch" });
+      }
       mkdirSync(videoDirectory, { recursive: true });
-      const extension = contentType.includes("webm") ? "webm" : "mp4";
+      const extension = baseType.includes("webm") ? "webm" : "mp4";
       const stored = path.join(videoDirectory, found.id + "." + extension);
       writeFileSync(stored, bytes);
-      store.videoFiles.set(found.id, stored);
-      found.video = { contentType: contentType.split(";")[0], size: bytes.length, sha256, complete: true };
+      await store.rememberVideo(found.id, stored);
+      found.video = { contentType: baseType, size: bytes.length, sha256, complete: true };
       if (found.status === "draft") found.status = "uploaded";
+      await store.save(found);
       return { storage: "local_file", bytesStored: true, signedUrl: null, submission: found };
     }
     const body = videoBody.parse(request.body);
     found.video = { contentType: body.contentType, size: body.byteSize, sha256: body.sha256, complete: true };
     if (found.status === "draft") found.status = "uploaded";
+    await store.save(found);
     return {
       storage: "metadata_only",
       bytesStored: false,
@@ -246,7 +257,7 @@ export async function buildServer(options?: {
   app.post("/api/v1/submissions/:id/complete", async (request, reply) => {
     const user = requireUser(request, reply);
     if (!user) return;
-    const found = owned(store, (request.params as { id: string }).id, user.address);
+    const found = await owned(store, (request.params as { id: string }).id, user.address);
     if (!found) return reply.code(404).send({ error: "not_found" });
     if (!found.video?.complete) return reply.code(409).send({ error: "video_missing" });
     return found;
@@ -255,11 +266,11 @@ export async function buildServer(options?: {
   app.post("/api/v1/ai/verify/:id", async (request, reply) => {
     const user = requireUser(request, reply);
     if (!user) return;
-    const found = owned(store, (request.params as { id: string }).id, user.address);
+    const found = await owned(store, (request.params as { id: string }).id, user.address);
     if (!found) return reply.code(404).send({ error: "not_found" });
     if (!found.video?.complete) return reply.code(409).send({ error: "video_missing" });
-    if (store.hasExactSha256Duplicate(found)) {
-      return reply.send(applyVerdict(store, found, {
+    if (await store.hasExactSha256Duplicate(found)) {
+      return reply.send(await applyVerdict(store, found, {
         decision: "rejected",
         reason: "exact_duplicate",
         predictedAction: null,
@@ -272,9 +283,9 @@ export async function buildServer(options?: {
         model: null,
       }));
     }
-    const filePath = store.videoFiles.get(found.id);
+    const filePath = store.videoPath(found.id);
     if (!filePath) {
-      return reply.send(applyVerdict(store, found, {
+      return reply.send(await applyVerdict(store, found, {
         decision: "rejected",
         reason: "video_bytes_missing",
         predictedAction: null,
@@ -287,7 +298,7 @@ export async function buildServer(options?: {
         model: null,
       }));
     }
-    const priors = [...store.frameHashes.entries()].filter(([id]) => id !== found.id).flatMap(([, hashes]) => hashes);
+    const priors = await store.priorFrameHashes(found.id);
     let verdict: ModelVerdict;
     try {
       verdict = await (options?.verifier ?? ((input) => verifyVideoFile(input.filePath, input.action, input.priors)))({
@@ -310,13 +321,13 @@ export async function buildServer(options?: {
       };
     }
     if (verdict.decision !== "approved") verdict.decision = "rejected";
-    return reply.send(applyVerdict(store, found, verdict));
+    return reply.send(await applyVerdict(store, found, verdict));
   });
 
   app.get("/api/v1/ai/results/:id", async (request, reply) => {
     const user = requireUser(request, reply);
     if (!user) return;
-    const found = owned(store, (request.params as { id: string }).id, user.address);
+    const found = await owned(store, (request.params as { id: string }).id, user.address);
     if (!found) return reply.code(404).send({ error: "not_found" });
     return {
       submissionId: found.id,
@@ -356,7 +367,7 @@ export async function buildServer(options?: {
   app.post("/api/v1/rewards/claim/:id", async (request, reply) => {
     const user = requireUser(request, reply);
     if (!user) return;
-    const found = owned(store, (request.params as { id: string }).id, user.address);
+    const found = await owned(store, (request.params as { id: string }).id, user.address);
     if (!found) return reply.code(404).send({ error: "not_found" });
     if (found.status !== "approved") return reply.code(409).send({ error: "not_approved" });
     const reward = rewardWei(policy, found.action);
@@ -520,13 +531,12 @@ export async function buildServer(options?: {
     return { entries: found.entries };
   });
 
-  app.post("/api/v1/admin/reviews/:id", async (request, reply) => {
+  app.post("/api/v1/admin/reviews/:id", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (request, reply) => {
     const user = requireUser(request, reply);
     if (!user) return;
-    const admins = (process.env.ADMIN_ADDRESSES || "").toLowerCase().split(",").filter(Boolean);
-    if (!admins.includes(user.address)) return reply.code(403).send({ error: "forbidden" });
+    if (!isAdmin(user.address)) return reply.code(403).send({ error: "forbidden" });
     const body = z.object({ decision: z.enum(["approved", "rejected"]), reason: z.string().max(1000).optional() }).parse(request.body);
-    const found = store.get((request.params as { id: string }).id);
+    const found = await store.get((request.params as { id: string }).id);
     if (!found) return reply.code(404).send({ error: "not_found" });
     const blockers = reviewBlockers(found, body.decision);
     if (blockers.length > 0) return reply.code(409).send({ error: "review_not_eligible", blockers });
@@ -534,15 +544,52 @@ export async function buildServer(options?: {
     const review = { reviewer: user.address, decision: body.decision, reason: body.reason ?? null, at };
     found.reviews.push(review);
     found.status = body.decision;
+    await store.save(found);
     audits.push({ id: randomUUID(), actor: review.reviewer, action: review.decision, target: found.id, reason: review.reason, at });
+    if (body.decision === "approved" && process.env.MINT_REWARDS === "1") {
+      const reward = rewardWei(policy, found.action);
+      if (reward.ok) {
+        const authorized = rewards.authorize({
+          id: randomUUID(),
+          submissionId: found.id,
+          wallet: found.wallet,
+          points: pointsFor(policy, found.action),
+          wei: reward.wei,
+          policyVersion: policy.version,
+          status: "ready_for_attestation",
+          signature: null,
+          txHash: null,
+        });
+        if (!authorized.record.txHash) {
+          try {
+            const minted = await mintApprovedReward({ to: found.wallet, submissionId: found.id, wei: reward.wei, action: found.action });
+            rewards.complete(found.id, minted);
+          } catch {
+            // The review stays approved. A later claim can mint the same submission once.
+          }
+        }
+      }
+    }
     return { submission: found, review };
   });
 
-  app.get("/api/v1/admin/audit", async (request, reply) => {
+  app.get("/api/v1/admin/submissions/:id/video", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (request, reply) => {
     const user = requireUser(request, reply);
     if (!user) return;
-    const admins = (process.env.ADMIN_ADDRESSES || "").toLowerCase().split(",").filter(Boolean);
-    if (!admins.includes(user.address)) return reply.code(403).send({ error: "forbidden" });
+    if (!isAdmin(user.address)) return reply.code(403).send({ error: "forbidden" });
+    const id = (request.params as { id: string }).id;
+    const found = await store.get(id);
+    if (!found?.video) return reply.code(404).send({ error: "not_found" });
+    const filePath = await store.videoPath(id);
+    if (!filePath || !existsSync(filePath)) return reply.code(404).send({ error: "video_bytes_missing" });
+    reply.type(found.video.contentType);
+    return reply.send(createReadStream(filePath));
+  });
+
+  app.get("/api/v1/admin/audit", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    if (!isAdmin(user.address)) return reply.code(403).send({ error: "forbidden" });
     return audits;
   });
 
@@ -571,7 +618,7 @@ function publishGiveaway(row: Giveaway, viewer?: string) {
   };
 }
 
-function applyVerdict(store: MemoryStore, found: Submission, verdict: ModelVerdict) {
+async function applyVerdict(store: MemoryStore, found: Submission, verdict: ModelVerdict) {
   const at = new Date().toISOString();
   found.verification = {
     completed: true,
@@ -585,7 +632,8 @@ function applyVerdict(store: MemoryStore, found: Submission, verdict: ModelVerdi
     at,
   };
   found.status = verdict.decision;
-  if (verdict.frameHashes.length > 0) store.frameHashes.set(found.id, verdict.frameHashes);
+  if (verdict.frameHashes.length > 0) await store.rememberFrames(found.id, verdict.frameHashes);
+  await store.save(found);
   return {
     submissionId: found.id,
     predictedAction: verdict.predictedAction,
@@ -601,14 +649,46 @@ function applyVerdict(store: MemoryStore, found: Submission, verdict: ModelVerdi
   };
 }
 
-function owned(store: MemoryStore, id: string, wallet: string): Submission | undefined {
-  const found = store.get(id);
+async function owned(store: MemoryStore, id: string, wallet: string): Promise<Submission | undefined> {
+  const found = await store.get(id);
   if (!found || found.wallet !== wallet) return undefined;
   return found;
 }
 
+async function giveawayTreasury(token: string): Promise<string> {
+  if (process.env.GIVEAWAY_TREASURY) {
+    try {
+      return getAddress(process.env.GIVEAWAY_TREASURY);
+    } catch {
+      return "";
+    }
+  }
+  try {
+    const provider = new JsonRpcProvider(process.env.SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com");
+    const network = await provider.getNetwork();
+    if (network.chainId !== 11155111n) return "";
+    const owner = await new Contract(token, ["function owner() view returns (address)"], provider).owner();
+    return getAddress(String(owner));
+  } catch {
+    return "";
+  }
+}
+
 if (process.argv[1] && process.argv[1].endsWith("server.ts")) {
-  const app = await buildServer();
+  const ledgerFile = process.env.REWARD_LEDGER_PATH || path.join(backendDir, "data", "rewards.sqlite");
+  let store: MemoryStore = new MemoryStore();
+  if (process.env.DATABASE_URL) {
+    const loaded = await import("./submissions/prismaStore.ts");
+    store = await loaded.PrismaSubmissionStore.connect();
+  }
+  const giveaways = new GiveawayStore(path.join(backendDir, "data", "giveaways.json"));
+  const token = process.env.ECO_TOKEN_ADDRESS || "0x457ce8C8A9687d29bbb64A81590E817553A86Cab";
+  const ticket = ecoToWei(process.env.GIVEAWAY_TICKET_ECO || "1");
+  const treasury = token && ticket ? await giveawayTreasury(token) : "";
+  if (token && ticket && treasury) {
+    ensureMonthlyGiveaway(giveaways, { token: getAddress(token), treasury, ticketWei: ticket.toString() });
+  }
+  const app = await buildServer({ store, rewards: new RewardLedger(ledgerFile), giveaways });
   const port = Number(process.env.PORT || 4000);
   await app.listen({ port, host: "0.0.0.0" });
 }
