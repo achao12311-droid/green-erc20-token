@@ -44,7 +44,7 @@ export default function RewardsPage() {
   const { signMessageAsync } = useSignMessage();
   const { writeContractAsync } = useWriteContract();
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
-  const [message, setMessage] = useState("每月一場，抽出 2 人。買票時貼上 Steam 交易連結，開獎後主辦者自己送皮膚。");
+  const [message, setMessage] = useState("本月抽獎還沒開放。");
   const [trades, setTrades] = useState<Record<string, { wallet: string; steamTradeUrl: string }[]>>({});
   const [host, setHost] = useState(false);
 
@@ -55,7 +55,9 @@ export default function RewardsPage() {
       return;
     }
     const body = await response.json();
-    setCampaigns(body.items || []);
+    const items = body.items || [];
+    setCampaigns(items);
+    if (items.length === 0) setMessage("本月抽獎還沒開放。");
   }
 
   useEffect(() => {
@@ -190,7 +192,9 @@ export default function RewardsPage() {
     <Shell title="用 ECO 買抽獎券">
       <div className="grid gap-4">
         <Notice>
-          每月一場，固定抽出 2 人。一張票是一筆 ECO，直接轉給主辦者。請先貼上 Steam 交易連結。主辦者隨時按開獎就抽，不用等到月底，也不是 Chainlink。皮膚由主辦者自己用 Steam 送出。
+          {campaigns.length === 0
+            ? "本月抽獎還沒開放。設定完成之後才會開始賣票。"
+            : "每月一場，固定抽出 2 人。一張票是一筆 ECO，直接轉給主辦者。請先貼上 Steam 交易連結。主辦者隨時按開獎就抽，不用等到月底。皮膚由主辦者自己用 Steam 送出。"}
         </Notice>
         {campaigns.map((campaign) => (
           <article key={campaign.id} className="rounded-3xl border border-white/10 bg-moss/60 p-5">

@@ -685,7 +685,7 @@ if (process.argv[1] && process.argv[1].endsWith("server.ts")) {
   const token = process.env.ECO_TOKEN_ADDRESS || "0x457ce8C8A9687d29bbb64A81590E817553A86Cab";
   const ticket = ecoToWei(process.env.GIVEAWAY_TICKET_ECO || "1");
   const treasury = token && ticket ? await giveawayTreasury(token) : "";
-  if (token && ticket && treasury) {
+  if (process.env.GIVEAWAY_ENABLED === "1" && token && ticket && treasury) {
     ensureMonthlyGiveaway(giveaways, { token: getAddress(token), treasury, ticketWei: ticket.toString() });
   }
   const app = await buildServer({ store, rewards: new RewardLedger(ledgerFile), giveaways });
