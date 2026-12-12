@@ -115,6 +115,17 @@ test("uploaded video bytes must match the declared hash and can be read by an ad
   await app.close();
 });
 
+test("a signed-in wallet still works after the server process restarts", async () => {
+  const first = await buildServer();
+  const cookie = await signIn(first);
+  await first.close();
+  const second = await buildServer();
+  const me = await second.inject({ method: "GET", url: "/api/v1/auth/me", headers: { cookie } });
+  assert.equal(me.statusCode, 200, me.body);
+  assert.equal(me.json().address, wallet.address.toLowerCase());
+  await second.close();
+});
+
 async function signIn(app: Awaited<ReturnType<typeof buildServer>>): Promise<string> {
   const nonce = await app.inject({ method: "POST", url: "/api/v1/auth/nonce", payload: { address: wallet.address } });
   assert.equal(nonce.statusCode, 200, nonce.body);

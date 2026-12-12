@@ -42,8 +42,11 @@ function statusToDb(value: SubmissionStatus): string {
 /// PostgreSQL store with the same calls as MemoryStore.
 /// Tests keep injecting MemoryStore and never open this class.
 export class PrismaSubmissionStore extends MemoryStore {
-  private constructor(private readonly db: PrismaLike) {
+  private readonly db: PrismaLike;
+
+  private constructor(db: PrismaLike) {
     super();
+    this.db = db;
   }
 
   static async connect(): Promise<PrismaSubmissionStore> {

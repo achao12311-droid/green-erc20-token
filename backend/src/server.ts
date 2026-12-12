@@ -14,7 +14,10 @@ import { NonceStore } from "./auth/nonce.ts";
 import { RewardLedger } from "./rewards/ledger.ts";
 import { mintApprovedReward } from "./rewards/mint.ts";
 import { DEVELOPMENT_POLICY, ACTIONS, pointsFor, rewardWei, type RewardPolicy } from "./rewards/policy.ts";
+import { FileSubmissionStore } from "./submissions/fileStore.ts";
 import { MemoryStore, type Submission } from "./submissions/memoryStore.ts";
+import { pullState, pushState, stateSync } from "./submissions/remoteState.ts";
+import { spaceUrl } from "./ai/spaceClient.ts";
 import { reviewBlockers } from "./submissions/review.ts";
 import { verifyEcoTransfer } from "./giveaways/payment.ts";
 import { GiveawayStore, ecoToWei, ensureMonthlyGiveaway, monthlyWindow, type Giveaway } from "./giveaways/store.ts";
@@ -71,7 +74,6 @@ export async function buildServer(options?: {
   const store = options?.store ?? new MemoryStore();
   const nonces = options?.nonces ?? new NonceStore();
   const policy = options?.policy ?? DEVELOPMENT_POLICY;
-  const sessions = new Map<string, Session>();
   const audits: Audit[] = [];
   const rewards = options?.rewards ?? new RewardLedger();
   const giveaways = options?.giveaways ?? new GiveawayStore(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../data/giveaways.json"));
@@ -111,9 +113,12 @@ export async function buildServer(options?: {
     if (!raw) return null;
     const unsigned = request.unsignCookie(raw);
     if (!unsigned.valid || !unsigned.value) return null;
-    const found = sessions.get(unsigned.value);
-    if (!found || found.expiresAt <= Date.now()) return null;
-    return found;
+    const splitAt = unsigned.value.lastIndexOf("|");
+    if (splitAt < 1) return null;
+    const address = unsigned.value.slice(0, splitAt);
+    const expiresAt = Number(unsigned.value.slice(splitAt + 1));
+    if (!/^0x[a-f0-9]{40}$/.test(address) || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
+    return { address, expiresAt };
   }
 
   function requireUser(request: FastifyRequest, reply: FastifyReply): Session | null {
@@ -127,10 +132,11 @@ export async function buildServer(options?: {
 
   app.get("/api/v1/health", async () => ({
     ok: true,
-    store: "memory",
-    persistence: false,
+    store: store instanceof FileSubmissionStore ? "sqlite" : "memory",
+    persistence: process.env.STATE_SYNC === "1",
+    stateSync,
     databaseConfigured: Boolean(process.env.DATABASE_URL),
-    aiConfigured: Boolean(process.env.AI_SERVICE_URL),
+    aiConfigured: Boolean(process.env.AI_SERVICE_URL) || spaceUrl() !== null,
     storageConfigured: Boolean(process.env.S3_BUCKET),
     queueConfigured: false,
     conversionConfirmed: policy.conversionConfirmed,
@@ -166,18 +172,13 @@ export async function buildServer(options?: {
     } catch {
       return reply.code(401).send({ error: "signature_rejected" });
     }
-    const id = randomUUID();
-    sessions.set(id, { address: message.address.toLowerCase(), expiresAt: Date.now() + 24 * 60 * 60 * 1000 });
-    reply.setCookie("eco_session", id, cookieOptions);
-    return { address: message.address.toLowerCase() };
+    const address = message.address.toLowerCase();
+    const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
+    reply.setCookie("eco_session", address + "|" + expiresAt, cookieOptions);
+    return { address };
   });
 
-  app.post("/api/v1/auth/logout", async (request, reply) => {
-    const raw = request.cookies.eco_session;
-    if (raw) {
-      const unsigned = request.unsignCookie(raw);
-      if (unsigned.valid && unsigned.value) sessions.delete(unsigned.value);
-    }
+  app.post("/api/v1/auth/logout", async (_request, reply) => {
     reply.clearCookie("eco_session", { path: "/" });
     return { ok: true };
   });
@@ -384,6 +385,7 @@ export async function buildServer(options?: {
       txHash: null,
     });
     if (authorized.record.txHash || process.env.MINT_REWARDS !== "1") {
+      await pushState(path.join(backendDir, "data"));
       return reply.code(authorized.created ? 201 : 200).send(authorized.record);
     }
     try {
@@ -393,8 +395,11 @@ export async function buildServer(options?: {
         wei: reward.wei,
         action: found.action,
       });
-      return reply.code(authorized.created ? 201 : 200).send(rewards.complete(found.id, minted));
+      const done = rewards.complete(found.id, minted);
+      await pushState(path.join(backendDir, "data"));
+      return reply.code(authorized.created ? 201 : 200).send(done);
     } catch {
+      await pushState(path.join(backendDir, "data"));
       return reply.code(502).send({ error: "mint_failed", reward: authorized.record });
     }
   });
@@ -568,6 +573,7 @@ export async function buildServer(options?: {
             // The review stays approved. A later claim can mint the same submission once.
           }
         }
+        await pushState(path.join(backendDir, "data"));
       }
     }
     return { submission: found, review };
@@ -675,8 +681,17 @@ async function giveawayTreasury(token: string): Promise<string> {
 }
 
 if (process.argv[1] && process.argv[1].endsWith("server.ts")) {
-  const ledgerFile = process.env.REWARD_LEDGER_PATH || path.join(backendDir, "data", "rewards.sqlite");
-  let store: MemoryStore = new MemoryStore();
+  const dataDir = path.join(backendDir, "data");
+  if (process.env.ADMIN_KEY) process.env.STATE_SYNC = "1";
+  if (process.env.STATE_SYNC === "1") {
+    try {
+      await pullState(dataDir);
+    } catch {
+      // Start from the local files when the remote copy is unreachable.
+    }
+  }
+  const ledgerFile = process.env.REWARD_LEDGER_PATH || path.join(dataDir, "rewards.sqlite");
+  let store: MemoryStore = new FileSubmissionStore(path.join(dataDir, "submissions.sqlite"));
   if (process.env.DATABASE_URL) {
     const loaded = await import("./submissions/prismaStore.ts");
     store = await loaded.PrismaSubmissionStore.connect();

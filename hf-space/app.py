@@ -1,9 +1,15 @@
-"""Public video check. This process has no minting key."""
+"""Public video check and durable state. This process has no minting key."""
 
+import base64
+import hashlib
+import hmac
 import json
+import os
+from pathlib import Path
 
 import gradio as gr
 import spaces
+from huggingface_hub import HfApi, hf_hub_download
 
 from ai.inference.activity import score_images
 from ai.inference.vision import near_duplicate, sample_video
@@ -71,11 +77,89 @@ def check(video, action, priors):
     return run(data, action, priors or "")
 
 
-demo = gr.Interface(
-    fn=check,
-    inputs=[gr.Video(label="video"), gr.Textbox(label="action"), gr.Textbox(label="priors")],
-    outputs=gr.Textbox(label="result"),
-    api_name="check",
-    title="ECO video check",
-)
+REPO = "achao12311/eco-server-state"
+CHUNK = 300_000
+ROOT = Path("/tmp/eco-state")
+NAMES = {"submissions.sqlite", "rewards.sqlite"}
+
+
+def _allowed(name, proof):
+    expected = os.environ.get("STATE_KEY", "")
+    if not expected or not proof or name not in NAMES:
+        return False
+    digest = hmac.new(expected.encode(), name.encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(digest, str(proof))
+
+
+def save_chunk(name, index, total, chunk, proof):
+    if not _allowed(name, proof):
+        return "forbidden"
+    index = int(float(index))
+    total = int(float(total))
+    if index < 0 or total < 1 or index >= total:
+        return "rejected"
+    folder = ROOT / name
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{index}.b64").write_text(chunk or "")
+    if len(list(folder.glob("*.b64"))) < total:
+        return "ok"
+    data = base64.b64decode("".join((folder / f"{i}.b64").read_text() for i in range(total)))
+    target = ROOT / f"{name}.bin"
+    target.write_bytes(data)
+    HfApi().upload_file(
+        path_or_fileobj=str(target),
+        path_in_repo=name,
+        repo_id=REPO,
+        repo_type="dataset",
+        commit_message="state",
+    )
+    return "saved"
+
+
+def load_chunk(name, index, proof):
+    if not _allowed(name, proof):
+        return json.dumps({"total": 0, "chunk": "", "error": "forbidden"})
+    target = ROOT / f"{name}.bin"
+    if not target.exists():
+        try:
+            downloaded = hf_hub_download(repo_id=REPO, filename=name, repo_type="dataset")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(Path(downloaded).read_bytes())
+        except Exception:
+            return json.dumps({"total": 0, "chunk": ""})
+    data = target.read_bytes()
+    if not data:
+        return json.dumps({"total": 0, "chunk": ""})
+    total = (len(data) + CHUNK - 1) // CHUNK
+    index = int(float(index))
+    start = index * CHUNK
+    piece = data[start:start + CHUNK]
+    return json.dumps({"total": total, "chunk": base64.b64encode(piece).decode()})
+
+
+with gr.Blocks(title="ECO video check") as demo:
+    video = gr.Video(label="video")
+    action = gr.Textbox(label="action")
+    priors = gr.Textbox(label="priors")
+    result = gr.Textbox(label="result")
+    gr.Button("Check").click(check, [video, action, priors], result, api_name="check")
+    state_name = gr.Textbox(visible=False)
+    state_index = gr.Textbox(visible=False)
+    state_total = gr.Textbox(visible=False)
+    state_chunk = gr.Textbox(visible=False, max_length=800_000)
+    state_proof = gr.Textbox(visible=False)
+    state_out = gr.Textbox(visible=False)
+    gr.Button(visible=False).click(
+        save_chunk,
+        [state_name, state_index, state_total, state_chunk, state_proof],
+        state_out,
+        api_name="save_chunk",
+    )
+    gr.Button(visible=False).click(
+        load_chunk,
+        [state_name, state_index, state_proof],
+        state_out,
+        api_name="load_chunk",
+    )
+
 demo.launch()
