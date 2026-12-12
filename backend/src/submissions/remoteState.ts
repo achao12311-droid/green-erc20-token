@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { spaceUrl } from "../ai/spaceClient.ts";
@@ -12,6 +12,22 @@ function proof(name: string): string | null {
   const key = process.env.ADMIN_KEY || "";
   if (!key) return null;
   return createHmac("sha256", key).update(name).digest("hex");
+}
+
+function seal(bytes: Buffer): Buffer {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", createHash("sha256").update(process.env.ADMIN_KEY || "").digest(), iv);
+  const encrypted = Buffer.concat([cipher.update(bytes), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), encrypted]);
+}
+
+function openSealed(bytes: Buffer): Buffer {
+  const iv = bytes.subarray(0, 12);
+  const tag = bytes.subarray(12, 28);
+  const encrypted = bytes.subarray(28);
+  const decipher = createDecipheriv("aes-256-gcm", createHash("sha256").update(process.env.ADMIN_KEY || "").digest(), iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(encrypted), decipher.final()]);
 }
 
 async function gradio(base: string, apiName: string, data: unknown[]): Promise<unknown> {
@@ -75,7 +91,7 @@ export async function pullState(dir: string): Promise<void> {
       const body = typeof next === "string" ? JSON.parse(next) as { chunk?: string } : {};
       parts.push(body.chunk || "");
     }
-    writeFileSync(path.join(dir, name), Buffer.from(parts.join(""), "base64"));
+    writeFileSync(path.join(dir, name), openSealed(Buffer.from(parts.join(""), "base64")));
   }
   stateSync = "ok";
   } catch {
@@ -95,12 +111,12 @@ export async function pushState(dir: string): Promise<void> {
       if (!existsSync(file)) continue;
       const signature = proof(name);
       if (!signature) return;
-      const bytes = readFileSync(file);
+      const bytes = seal(readFileSync(file));
       const total = Math.max(1, Math.ceil(bytes.length / CHUNK_BYTES));
       for (let index = 0; index < total; index += 1) {
         const slice = bytes.subarray(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES);
         const saved = await gradio(base, "save_chunk", [name, String(index), String(total), slice.toString("base64"), signature]);
-        if (saved === "forbidden") throw new Error("state_forbidden");
+        if (saved === "forbidden" || saved === "upload_failed") throw new Error("state_rejected");
       }
     }
     stateSync = "ok";

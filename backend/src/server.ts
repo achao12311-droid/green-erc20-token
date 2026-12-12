@@ -134,6 +134,7 @@ export async function buildServer(options?: {
     ok: true,
     store: store instanceof FileSubmissionStore ? "sqlite" : "memory",
     persistence: process.env.STATE_SYNC === "1",
+    recordsSealed: true,
     stateSync,
     databaseConfigured: Boolean(process.env.DATABASE_URL),
     aiConfigured: Boolean(process.env.AI_SERVICE_URL) || spaceUrl() !== null,

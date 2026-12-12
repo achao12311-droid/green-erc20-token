@@ -64,7 +64,10 @@ export default function SubmitPage() {
     const verified = await fetch(apiUrl + "/api/v1/ai/verify/" + submission.id, { method: "POST", credentials: "include" });
     const verdict = await verified.json();
     if (!verified.ok || verdict.decision !== "approved") {
-      setMessage("沒有通過：" + (verdict.reason || verified.status) + "。看到的物件：" + ((verdict.observedLabels || []).join("、") || "沒有"));
+      const reason = verdict.reason === "gpu_quota"
+        ? "今天的免費影片檢查額度用完了，請明天再試。"
+        : (verdict.reason || verified.status);
+      setMessage("沒有通過：" + reason + "。看到的物件：" + ((verdict.observedLabels || []).join("、") || "沒有"));
       return;
     }
     const claim = await fetch(apiUrl + "/api/v1/rewards/claim/" + submission.id, { method: "POST", credentials: "include" });

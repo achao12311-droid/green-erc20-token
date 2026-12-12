@@ -30,7 +30,10 @@ export function parseSpaceEvents(body: string): ModelVerdict {
       if (line.startsWith("data:")) data += line.slice(5).trim();
     }
     if (!data) continue;
-    if (event === "error") return FAILED;
+    if (event === "error") {
+      if (data.includes("ZeroGPU quota")) return { ...FAILED, reason: "gpu_quota" };
+      return FAILED;
+    }
     if (event === "complete") {
       const payload = JSON.parse(data) as unknown;
       const text = Array.isArray(payload) ? payload[0] : payload;

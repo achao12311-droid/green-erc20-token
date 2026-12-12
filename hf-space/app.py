@@ -77,7 +77,7 @@ def check(video, action, priors):
     return run(data, action, priors or "")
 
 
-REPO = "achao12311/eco-server-state"
+REPO = "achao12311/eco-video-check"
 CHUNK = 300_000
 ROOT = Path("/tmp/eco-state")
 NAMES = {"submissions.sqlite", "rewards.sqlite"}
@@ -106,13 +106,16 @@ def save_chunk(name, index, total, chunk, proof):
     data = base64.b64decode("".join((folder / f"{i}.b64").read_text() for i in range(total)))
     target = ROOT / f"{name}.bin"
     target.write_bytes(data)
-    HfApi().upload_file(
-        path_or_fileobj=str(target),
-        path_in_repo=name,
-        repo_id=REPO,
-        repo_type="dataset",
-        commit_message="state",
-    )
+    try:
+        HfApi().upload_file(
+            path_or_fileobj=str(target),
+            path_in_repo="state/" + name,
+            repo_id=REPO,
+            repo_type="space",
+            commit_message="state",
+        )
+    except Exception:
+        return "upload_failed"
     return "saved"
 
 
@@ -122,7 +125,7 @@ def load_chunk(name, index, proof):
     target = ROOT / f"{name}.bin"
     if not target.exists():
         try:
-            downloaded = hf_hub_download(repo_id=REPO, filename=name, repo_type="dataset")
+            downloaded = hf_hub_download(repo_id=REPO, filename="state/" + name, repo_type="space")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(Path(downloaded).read_bytes())
         except Exception:
