@@ -40,7 +40,12 @@ def _failed(reason):
     }
 
 
-@spaces.GPU(duration=120)
+@spaces.GPU(duration=10)
+def keep_zero_gpu_space():
+    """ZeroGPU refuses to boot unless one function asks for a GPU. Checks do not call this."""
+    return "ok"
+
+
 def run(data, action, priors):
     path = "/tmp/eco-video-check.mp4"
     with open(path, "wb") as handle:
@@ -77,7 +82,7 @@ def check(video, action, priors):
     return run(data, action, priors or "")
 
 
-REPO = "achao12311/eco-video-check"
+STATE_REPO = "achao12311/eco-server-state"
 CHUNK = 300_000
 ROOT = Path("/tmp/eco-state")
 NAMES = {"submissions.sqlite", "rewards.sqlite"}
@@ -109,9 +114,9 @@ def save_chunk(name, index, total, chunk, proof):
     try:
         HfApi().upload_file(
             path_or_fileobj=str(target),
-            path_in_repo="state/" + name,
-            repo_id=REPO,
-            repo_type="space",
+            path_in_repo=name,
+            repo_id=STATE_REPO,
+            repo_type="dataset",
             commit_message="state",
         )
     except Exception:
@@ -125,7 +130,7 @@ def load_chunk(name, index, proof):
     target = ROOT / f"{name}.bin"
     if not target.exists():
         try:
-            downloaded = hf_hub_download(repo_id=REPO, filename="state/" + name, repo_type="space")
+            downloaded = hf_hub_download(repo_id=STATE_REPO, filename=name, repo_type="dataset")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(Path(downloaded).read_bytes())
         except Exception:
@@ -146,6 +151,7 @@ with gr.Blocks(title="ECO video check") as demo:
     priors = gr.Textbox(label="priors")
     result = gr.Textbox(label="result")
     gr.Button("Check").click(check, [video, action, priors], result, api_name="check")
+    gr.Button(visible=False).click(keep_zero_gpu_space, None, result, api_name="gpu_probe")
     state_name = gr.Textbox(visible=False)
     state_index = gr.Textbox(visible=False)
     state_total = gr.Textbox(visible=False)

@@ -27,4 +27,6 @@ services:
       - key: ADMIN_KEY
         sync: false
       - key: MINT_REWARDS
-        value: "0"
+        sync: false
+      - key: PRIVATE_KEY
+        sync: false
